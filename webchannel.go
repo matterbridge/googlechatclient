@@ -83,6 +83,12 @@ func (c *Client) webChannelLoop(ctx context.Context) {
 			return
 		}
 
+		if errors.Is(err, ErrAuthExpired) {
+			c.handleSessionExpired(err)
+
+			return
+		}
+
 		reconnecting = true
 
 		if time.Since(sessionStart) > 30*time.Second {
@@ -659,7 +665,12 @@ func (c *Client) runWebChannelKeepalive(ctx context.Context, cancel context.Canc
 				return
 			}
 
-			_, _ = c.doProto(ctx, "heartbeat", encodeHeartbeatRequest(true))
+			_, hbErr := c.doProto(ctx, "heartbeat", encodeHeartbeatRequest(true))
+			if errors.Is(hbErr, ErrAuthExpired) {
+				abort(hbErr)
+
+				return
+			}
 		case <-watchdogTicker.C:
 			nowWall := time.Now().Round(0)
 			wallDelta := nowWall.Sub(prevWall)

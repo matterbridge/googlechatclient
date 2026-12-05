@@ -376,6 +376,31 @@ func (c *Client) currentCSessionID() string {
 	return c.tokenState.CSessionID
 }
 
+func (c *Client) handleWebChannelHTTPStatus(ctx context.Context, prefix string, resp *http.Response, includeBody bool) error {
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+		refreshErr := c.handleUnauthorized(ctx)
+		if refreshErr != nil {
+			return fmt.Errorf("%sHTTP %d (refresh failed: %w)", prefix, resp.StatusCode, refreshErr)
+		}
+
+		return fmt.Errorf("%sHTTP %d (refreshed XSRF, retrying)", prefix, resp.StatusCode)
+	}
+
+	if resp.StatusCode >= http.StatusBadRequest {
+		if includeBody {
+			body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+
+			return fmt.Errorf("%sHTTP %d: %s", prefix, resp.StatusCode, truncateBody(body))
+		}
+
+		return fmt.Errorf("%sHTTP %d", prefix, resp.StatusCode)
+	}
+
+	return nil
+}
+
 func (c *Client) registerWebChannel(ctx context.Context) error {
 	targetURL := c.chatBaseURL() + "/webchannel/register"
 
@@ -397,20 +422,7 @@ func (c *Client) registerWebChannel(ctx context.Context) error {
 	c.absorbResponseCookies(resp.Cookies())
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		refreshErr := c.handleUnauthorized(ctx)
-		if refreshErr != nil {
-			return fmt.Errorf("HTTP %d (refresh failed: %w)", resp.StatusCode, refreshErr)
-		}
-
-		return fmt.Errorf("HTTP %d (refreshed XSRF, retrying)", resp.StatusCode)
-	}
-
-	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	return nil
+	return c.handleWebChannelHTTPStatus(ctx, "", resp, false)
 }
 
 func (c *Client) initWebChannelSID(ctx context.Context) (string, error) {
@@ -445,10 +457,9 @@ func (c *Client) initWebChannelSID(ctx context.Context) (string, error) {
 
 	c.absorbResponseCookies(resp.Cookies())
 
-	if resp.StatusCode >= http.StatusBadRequest {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-
-		return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, truncateBody(body))
+	err = c.handleWebChannelHTTPStatus(ctx, "", resp, true)
+	if err != nil {
+		return "", err
 	}
 
 	headerVal := resp.Header.Get("X-Http-Initial-Response")
@@ -626,11 +637,7 @@ func (c *Client) sendStreamEvent(ctx context.Context, sess *webChannelSession, k
 	c.absorbResponseCookies(resp.Cookies())
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
 
-	if resp.StatusCode >= http.StatusBadRequest {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-
-	return nil
+	return c.handleWebChannelHTTPStatus(ctx, "", resp, false)
 }
 
 func (c *Client) runWebChannelKeepalive(ctx context.Context, cancel context.CancelFunc, sess *webChannelSession, errCh chan<- error) {
@@ -782,10 +789,9 @@ func (c *Client) readWebChannelLongPoll(ctx context.Context, sess *webChannelSes
 
 	c.absorbResponseCookies(resp.Cookies())
 
-	if resp.StatusCode >= http.StatusBadRequest {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-
-		return fmt.Errorf("long-poll HTTP %d: %s", resp.StatusCode, truncateBody(body))
+	err = c.handleWebChannelHTTPStatus(ctx, "long-poll ", resp, true)
+	if err != nil {
+		return err
 	}
 
 	var stats webChannelPollStats

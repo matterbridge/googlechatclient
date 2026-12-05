@@ -332,6 +332,18 @@ func (c *Client) Login(ctx context.Context) error {
 		c.logger.Warnf("Initial channel sync failed: %v", err)
 	}
 
+	if c.sessionExpired.Load() {
+		cancel()
+
+		return ErrAuthExpired
+	}
+
+	if loginCtx.Err() != nil {
+		cancel()
+
+		return loginCtx.Err()
+	}
+
 	c.connected.Store(true)
 
 	c.wg.Go(func() {

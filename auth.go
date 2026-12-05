@@ -341,7 +341,7 @@ func (c *Client) parseWizGlobalData(htmlBody string) error {
 	}
 
 	if uiType, _ := wiz["qwAQke"].(string); uiType == "AccountsSignInUi" {
-		return errors.New("googlechatclient: authentication failed (cookies expired)")
+		return ErrAuthExpired
 	}
 
 	xsrf, _ := wiz["SMqcke"].(string)
@@ -586,7 +586,7 @@ func (c *Client) handleSessionExpired(err error) {
 
 	c.logger.Errorf("Google Chat session expired; stopping background loops (re-authentication required): %v", err)
 	c.connected.Store(false)
-	c.markStreamDisconnected(err)
+	c.wsConnected.Store(false)
 
 	c.Lock()
 	cancel := c.loginCancel
@@ -598,6 +598,16 @@ func (c *Client) handleSessionExpired(err error) {
 	}
 
 	c.cancelActiveStream()
+
+	c.emitMessage(&Message{
+		Type:      EventDisconnected,
+		Timestamp: time.Now(),
+		Err:       err,
+	})
+
+	if c.OnWsDisconnect != nil {
+		c.OnWsDisconnect(err)
+	}
 }
 
 func (c *Client) refreshXSRFWithRecovery(ctx context.Context) error {

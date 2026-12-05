@@ -267,6 +267,7 @@ func (c *Client) rotateCookiesIfStale(ctx context.Context) {
 
 func (c *Client) markStreamConnected(sessionCtx context.Context, sess *webChannelSession, reconnecting bool) {
 	c.lastWsActivity.Store(time.Now().UnixNano())
+	c.disconnectNotified.Store(false)
 	c.wsConnected.Store(true)
 
 	if reconnecting {
@@ -353,8 +354,8 @@ func (c *Client) resyncAfterReconnect(sessionCtx context.Context, sess *webChann
 	}
 }
 
-func (c *Client) markStreamDisconnected(err error) {
-	if !c.wsConnected.Swap(false) {
+func (c *Client) notifyDisconnected(err error) {
+	if !c.disconnectNotified.CompareAndSwap(false, true) {
 		return
 	}
 
@@ -367,6 +368,14 @@ func (c *Client) markStreamDisconnected(err error) {
 	if c.OnWsDisconnect != nil {
 		c.OnWsDisconnect(err)
 	}
+}
+
+func (c *Client) markStreamDisconnected(err error) {
+	if !c.wsConnected.Swap(false) {
+		return
+	}
+
+	c.notifyDisconnected(err)
 }
 
 func (c *Client) currentCSessionID() string {

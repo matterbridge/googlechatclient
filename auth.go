@@ -598,16 +598,7 @@ func (c *Client) handleSessionExpired(err error) {
 	}
 
 	c.cancelActiveStream()
-
-	c.emitMessage(&Message{
-		Type:      EventDisconnected,
-		Timestamp: time.Now(),
-		Err:       err,
-	})
-
-	if c.OnWsDisconnect != nil {
-		c.OnWsDisconnect(err)
-	}
+	c.notifyDisconnected(err)
 }
 
 func (c *Client) refreshXSRFWithRecovery(ctx context.Context) error {

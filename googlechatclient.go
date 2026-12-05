@@ -103,13 +103,14 @@ type Client struct {
 	loginCancel context.CancelFunc
 	wg          sync.WaitGroup
 
-	connected         atomic.Bool
-	aborted           atomic.Bool
-	sessionExpired    atomic.Bool
-	wsConnected       atomic.Bool
-	initialSyncLogged atomic.Bool
-	lastWsActivity    atomic.Int64
-	apiReqSeq         atomic.Int64
+	connected          atomic.Bool
+	aborted            atomic.Bool
+	sessionExpired     atomic.Bool
+	wsConnected        atomic.Bool
+	disconnectNotified atomic.Bool
+	initialSyncLogged  atomic.Bool
+	lastWsActivity     atomic.Int64
+	apiReqSeq          atomic.Int64
 
 	// Lock ordering: reauthMu -> authMu. Never hold authMu or Client.RWMutex across I/O.
 	reauthMu   sync.Mutex
@@ -308,6 +309,7 @@ func (c *Client) TokenState() TokenState {
 func (c *Client) Login(ctx context.Context) error {
 	c.aborted.Store(false)
 	c.sessionExpired.Store(false)
+	c.disconnectNotified.Store(false)
 	c.initHTTPClients()
 
 	loginCtx, cancel := context.WithCancel(ctx)

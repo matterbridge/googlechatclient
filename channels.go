@@ -170,8 +170,9 @@ func (c *Client) syncSpaceMembersIfNeeded(ctx context.Context, convIDs map[strin
 }
 
 type memberSyncCall struct {
-	done chan struct{}
-	err  error
+	done    chan struct{}
+	err     error
+	waiters int
 }
 
 func (c *Client) snapshotJoinedChannels() map[string]struct{} {
@@ -204,6 +205,9 @@ func (c *Client) reconcileJoinedChannels(prevJoined, seenConvs map[string]struct
 
 		if conv := c.Users.conversations[id]; conv != nil {
 			conv.IsHidden = true
+			if !conv.IsDMGroup {
+				conv.MembershipState = protoMembershipNotAMember
+			}
 		}
 	}
 }
@@ -326,36 +330,48 @@ func needsSpaceMemberRoster(conv *Conversation) bool {
 }
 
 func (c *Client) syncSpaceMembersOnce(ctx context.Context, convID string) error {
-	c.memberSyncMu.Lock()
-	if c.memberSyncInFlight == nil {
-		c.memberSyncInFlight = make(map[string]*memberSyncCall)
-	}
+	for {
+		c.memberSyncMu.Lock()
+		if c.memberSyncInFlight == nil {
+			c.memberSyncInFlight = make(map[string]*memberSyncCall)
+		}
 
-	if call, inFlight := c.memberSyncInFlight[convID]; inFlight {
+		if call, inFlight := c.memberSyncInFlight[convID]; inFlight {
+			call.waiters++
+			c.memberSyncMu.Unlock()
+
+			select {
+			case <-call.done:
+				if call.err == nil || ctx.Err() != nil ||
+					(!errors.Is(call.err, context.Canceled) && !errors.Is(call.err, context.DeadlineExceeded)) {
+					return call.err
+				}
+
+				continue
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+
+		call := &memberSyncCall{done: make(chan struct{})}
+		c.memberSyncInFlight[convID] = call
 		c.memberSyncMu.Unlock()
 
-		select {
-		case <-call.done:
-			return call.err
-		case <-ctx.Done():
-			return ctx.Err()
-		}
+		return c.runSpaceMembersCall(ctx, convID, call)
 	}
+}
 
-	call := &memberSyncCall{done: make(chan struct{})}
-	c.memberSyncInFlight[convID] = call
-	c.memberSyncMu.Unlock()
+func (c *Client) runSpaceMembersCall(ctx context.Context, convID string, call *memberSyncCall) (err error) {
+	defer func() {
+		c.memberSyncMu.Lock()
+		call.err = err
 
-	err := c.fetchSpaceMembers(ctx, convID)
+		delete(c.memberSyncInFlight, convID)
+		close(call.done)
+		c.memberSyncMu.Unlock()
+	}()
 
-	c.memberSyncMu.Lock()
-	call.err = err
-
-	delete(c.memberSyncInFlight, convID)
-	close(call.done)
-	c.memberSyncMu.Unlock()
-
-	return err
+	return c.fetchSpaceMembers(ctx, convID)
 }
 
 // SyncConversation fetches up-to-date metadata and members for a single Space or DM.
@@ -429,7 +445,7 @@ func (c *Client) storeSyncedSpaceMembers(convID string, members, admins []string
 	c.Users.mu.Lock()
 	defer c.Users.mu.Unlock()
 
-	if conv := c.Users.conversations[convID]; conv != nil {
+	if conv := c.Users.conversations[convID]; conv != nil && isConversationSelfJoined(conv) {
 		if len(members) > 0 {
 			conv.Members = dedupStrings(members)
 			conv.Admins = dedupStrings(admins)
@@ -543,16 +559,17 @@ func (c *Client) touchConversation(convID string, postAtMs int64) bool {
 	defer c.Users.mu.Unlock()
 
 	if conv := c.Users.conversations[convID]; conv != nil {
-		wasHidden := conv.IsHidden
-		conv.IsHidden = false
-
-		if isConversationSelfJoined(conv) {
-			c.Users.joinedChannels[convID] = struct{}{}
-		}
-
 		if postAtMs > conv.LastPostAt {
 			conv.LastPostAt = postAtMs
 		}
+
+		if conv.MembershipState == protoMembershipNotAMember || conv.MembershipState == protoMembershipInvited {
+			return false
+		}
+
+		wasHidden := conv.IsHidden
+		conv.IsHidden = false
+		c.Users.joinedChannels[convID] = struct{}{}
 
 		return wasHidden
 	}

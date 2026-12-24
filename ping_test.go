@@ -10,8 +10,11 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+
+	"github.com/sirupsen/logrus"
 )
 
 type pingRoundTripFunc func(*http.Request) (*http.Response, error)
@@ -60,6 +63,11 @@ func TestGoogleChatWsPingSendsIdleStreamPingToActiveSID(t *testing.T) {
 	c.setActiveSession(sess)
 	c.wsConnected.Store(true)
 
+	var apiLogBuf bytes.Buffer
+
+	c.apiLogger.Logger.SetOutput(&apiLogBuf)
+	c.apiLogger.Logger.SetLevel(logrus.TraceLevel)
+
 	err := c.WsPing(t.Context())
 	if err != nil {
 		t.Fatalf("WsPing failed: %v", err)
@@ -92,9 +100,18 @@ func TestGoogleChatWsPingSendsIdleStreamPingToActiveSID(t *testing.T) {
 	if !bytes.Equal(rawProto, wantProto) {
 		t.Fatalf("WsPing payload mismatch: got %x, want idle ping %x", rawProto, wantProto)
 	}
+
+	logOutput := apiLogBuf.String()
+	if !strings.Contains(logOutput, "webchannel send: ws_ping") {
+		t.Fatalf("expected trace log for ws_ping kind, got %q", logOutput)
+	}
+
+	if !strings.Contains(logOutput, "WsPing (") {
+		t.Fatalf("expected WsPing warn log entry, got %q", logOutput)
+	}
 }
 
-func TestGoogleChatWsPingErrorAndFallbackCases(t *testing.T) {
+func TestGoogleChatWsPingErrorCases(t *testing.T) {
 	// Pre-canceled context returns immediately.
 	canceledCtx, cancel := context.WithCancel(t.Context())
 	cancel()
@@ -128,7 +145,7 @@ func TestGoogleChatWsPingErrorAndFallbackCases(t *testing.T) {
 		t.Fatalf("expected HTTP 400 error on expired SID, got %v", err)
 	}
 
-	// Session-expired client returns ErrAuthExpired.
+	// Session-expired client returns ErrAuthExpired while still active.
 	c400.sessionExpired.Store(true)
 
 	err = c400.WsPing(t.Context())
@@ -136,7 +153,16 @@ func TestGoogleChatWsPingErrorAndFallbackCases(t *testing.T) {
 		t.Fatalf("expected ErrAuthExpired, got %v", err)
 	}
 
-	// PollFallback mode falls back to HttpPing when connected and fails when disconnected.
+	// Aborted client returns not connected (even if sessionExpired is also set), matching HttpPing.
+	c400.aborted.Store(true)
+
+	err = c400.WsPing(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "webchannel not connected") {
+		t.Fatalf("expected webchannel not connected after abort, got %v", err)
+	}
+}
+
+func TestGoogleChatWsPingPollFallback(t *testing.T) {
 	var restHits atomic.Int32
 
 	cPoll := newTestGoogleChatPingClient(func(req *http.Request) (*http.Response, error) {
@@ -154,7 +180,7 @@ func TestGoogleChatWsPingErrorAndFallbackCases(t *testing.T) {
 	})
 	cPoll.PollFallback = true
 
-	err = cPoll.WsPing(t.Context())
+	err := cPoll.WsPing(t.Context())
 	if err == nil || !strings.Contains(err.Error(), "poll loop not connected") {
 		t.Fatalf("expected poll loop not connected, got %v", err)
 	}
@@ -169,6 +195,44 @@ func TestGoogleChatWsPingErrorAndFallbackCases(t *testing.T) {
 	if restHits.Load() != 1 {
 		t.Fatalf("expected 1 REST hit in PollFallback mode, got %d", restHits.Load())
 	}
+}
+
+func TestGoogleChatWsPingConcurrentWithSessionTeardown(t *testing.T) {
+	c := newTestGoogleChatPingClient(func(*http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(bytes.NewReader(nil)),
+		}, nil
+	})
+
+	sess := &webChannelSession{sid: "SID-RACE"}
+	c.setActiveSession(sess)
+	c.wsConnected.Store(true)
+
+	var wg sync.WaitGroup
+
+	for range 4 {
+		wg.Go(func() {
+			for range 25 {
+				_ = c.WsPing(t.Context())
+			}
+		})
+	}
+
+	wg.Go(func() {
+		for i := range 25 {
+			if i%2 == 0 {
+				c.wsConnected.Store(false)
+				c.setActiveSession(nil)
+			} else {
+				c.setActiveSession(sess)
+				c.wsConnected.Store(true)
+			}
+		}
+	})
+
+	wg.Wait()
 }
 
 func TestGoogleChatHttpPingAndPingParity(t *testing.T) {
@@ -188,7 +252,15 @@ func TestGoogleChatHttpPingAndPingParity(t *testing.T) {
 		}, nil
 	})
 
-	err := c.HttpPing(t.Context())
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	err := c.HttpPing(canceledCtx)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	err = c.HttpPing(t.Context())
 	if err != nil {
 		t.Fatalf("HttpPing failed: %v", err)
 	}
@@ -200,6 +272,13 @@ func TestGoogleChatHttpPingAndPingParity(t *testing.T) {
 
 	if hits.Load() != 2 {
 		t.Fatalf("expected 2 REST hits, got %d", hits.Load())
+	}
+
+	c.sessionExpired.Store(true)
+
+	err = c.HttpPing(t.Context())
+	if !errors.Is(err, ErrAuthExpired) {
+		t.Fatalf("expected ErrAuthExpired when session expired, got %v", err)
 	}
 
 	c.aborted.Store(true)

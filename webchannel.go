@@ -677,12 +677,12 @@ func (c *Client) WsPing(ctx context.Context) error {
 		return ctx.Err()
 	}
 
-	if c.sessionExpired.Load() {
-		return ErrAuthExpired
-	}
-
 	if c.aborted.Load() {
 		return errors.New("googlechatclient: webchannel not connected")
+	}
+
+	if c.sessionExpired.Load() {
+		return ErrAuthExpired
 	}
 
 	if c.PollFallback {
@@ -700,7 +700,7 @@ func (c *Client) WsPing(ctx context.Context) error {
 
 	start := time.Now()
 
-	err := c.sendStreamEvent(ctx, sess, "ping", encodeStreamPingRequest(false))
+	err := c.sendStreamEvent(ctx, sess, "ws_ping", encodeStreamPingRequest(false))
 	if err != nil {
 		return err
 	}

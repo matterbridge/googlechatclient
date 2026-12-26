@@ -44,4 +44,20 @@ func TestNextWebChannelReconnectWait(t *testing.T) {
 	if wait != initialEventReconnectDelay {
 		t.Fatalf("post-recovery drop wait = %s, want %s", wait, initialEventReconnectDelay)
 	}
+
+	// With Jitter enabled, the initial post-drop delay stays within [base, base*1.5].
+	jb := &backoff.Backoff{
+		Min:    minEventBackoff,
+		Max:    maxEventBackoff,
+		Factor: 2,
+		Jitter: true,
+	}
+	maxInitial := initialEventReconnectDelay + initialEventReconnectDelay/2
+
+	for range 32 {
+		got := nextWebChannelReconnectWait(time.Minute, jb)
+		if got < initialEventReconnectDelay || got > maxInitial {
+			t.Fatalf("jittered initial delay = %s, want in [%s, %s]", got, initialEventReconnectDelay, maxInitial)
+		}
+	}
 }

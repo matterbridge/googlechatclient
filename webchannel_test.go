@@ -395,14 +395,23 @@ func TestWebChannelNonStopErrorsAreNotRoutineReconnect(t *testing.T) {
 		t.Fatalf("expected non-routine HTTP 502 error, got %v", err)
 	}
 
-	// Keepalive/watchdog error (e.g. suspend/resume) takes precedence over control stop.
+	// Keepalive/watchdog error (e.g. suspend/resume) arriving during a long-poll
+	// takes precedence over a concurrent control stop frame.
 	payload := `[[1,["stop"]]]`
 	stream := fmt.Sprintf("%d\n%s", len(payload), payload)
+	suspendErr := errors.New("WebChannel wall-clock jump detected (10m0s, system suspend/resume)")
+	keepaliveErrCh := make(chan error, 1)
+	polls := 0
+
 	c2 := newTestAuthClient(map[string]string{
 		"SID":     "sid-val",
 		"SAPISID": "sapisid-val",
 		"OSID":    "osid-val",
 	}, func(_ *http.Request) (*http.Response, error) {
+		polls++
+
+		keepaliveErrCh <- suspendErr
+
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     make(http.Header),
@@ -411,11 +420,8 @@ func TestWebChannelNonStopErrorsAreNotRoutineReconnect(t *testing.T) {
 	})
 	c2.streamClient = c2.httpClient
 
-	keepaliveErrCh := make(chan error, 1)
-	keepaliveErrCh <- errors.New("WebChannel wall-clock jump detected (10m0s, system suspend/resume)")
-
 	err = c2.streamWebChannelLoop(t.Context(), sess, keepaliveErrCh)
-	if err == nil || errors.Is(err, ErrRoutineReconnect) {
-		t.Fatalf("expected non-routine keepalive/suspend error, got %v", err)
+	if polls != 1 || !errors.Is(err, suspendErr) || errors.Is(err, ErrRoutineReconnect) {
+		t.Fatalf("expected post-read suspend error after 1 poll, got polls=%d err=%v", polls, err)
 	}
 }

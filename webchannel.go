@@ -928,6 +928,28 @@ func (c *Client) runWebChannelKeepaliveLoop(ctx context.Context, cancel context.
 	}
 }
 
+func (c *Client) backdateDisconnectedAt(nowWall time.Time, wallDelta time.Duration) {
+	if wallDelta <= 0 {
+		return
+	}
+
+	discWall := nowWall.Round(0).Add(-wallDelta).UnixNano()
+	if discWall <= 0 {
+		return
+	}
+
+	for {
+		prev := c.disconnectedAt.Load()
+		if prev > 0 && prev <= discWall {
+			return
+		}
+
+		if c.disconnectedAt.CompareAndSwap(prev, discWall) {
+			return
+		}
+	}
+}
+
 func (c *Client) runWebChannelWatchdog(ctx context.Context, cancel context.CancelFunc, errCh chan<- error) {
 	watchdogTicker := time.NewTicker(webChannelWatchdogIntvl)
 	defer watchdogTicker.Stop()
@@ -951,6 +973,15 @@ func (c *Client) runWebChannelWatchdogLoop(
 	for {
 		select {
 		case <-ctx.Done():
+			if !c.aborted.Load() && !c.sessionExpired.Load() {
+				nowWall := nowFn().Round(0)
+				wallDelta := nowWall.Sub(prevWall)
+
+				if wallDelta > suspendThreshold {
+					c.backdateDisconnectedAt(nowWall, wallDelta)
+				}
+			}
+
 			return
 		case <-tickCh:
 			nowWall := nowFn().Round(0)
@@ -958,6 +989,9 @@ func (c *Client) runWebChannelWatchdogLoop(
 			prevWall = nowWall
 
 			if wallDelta > suspendThreshold {
+				// Backdate disconnectedAt to pre-sleep wall-clock time before aborting
+				// so flushChannelMemberCacheOnReconnect measures the full suspend gap.
+				c.backdateDisconnectedAt(nowWall, wallDelta)
 				abortWebChannelSession(cancel, errCh, fmt.Errorf("WebChannel wall-clock jump detected (%s, system suspend/resume)", wallDelta.Round(time.Second)))
 
 				return

@@ -151,6 +151,7 @@ type Client struct {
 	streamTransport *http.Transport
 	httpClient      *http.Client
 	streamClient    *http.Client
+	redactLogs      atomic.Int32
 	apiStats        apiStatsCounters
 
 	postCache          *lru.Cache[string, *ChatMessage]
@@ -212,19 +213,25 @@ func (c *Client) initHTTPClients() {
 	c.apiTransport = c.newBaseTransport(apiResponseHeaderTimeout)
 	c.streamTransport = c.newBaseTransport(streamResponseHeaderTimeout)
 
+	apiTR := newAPILogTransport(c.apiTransport, c.apiLogger, &c.apiStats)
+	apiTR.redactLogs = &c.redactLogs
+
 	c.httpClient = &http.Client{
 		Timeout:   timeout,
-		Transport: newAPILogTransport(c.apiTransport, c.apiLogger, &c.apiStats),
+		Transport: apiTR,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}
 
+	streamTR := newAPILogTransport(c.streamTransport, c.apiLogger)
+	streamTR.redactLogs = &c.redactLogs
+
 	// WebChannel long-poll GET streams stay open indefinitely until server rollover or cancel,
 	// isolated onto a separate transport pool so a wedged stream cannot stall API calls.
 	c.streamClient = &http.Client{
 		Timeout:   0,
-		Transport: newAPILogTransport(c.streamTransport, c.apiLogger),
+		Transport: streamTR,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -421,7 +428,7 @@ func (c *Client) Login(ctx context.Context) error {
 
 	err = c.UpdateChannels(loginCtx)
 	if err != nil {
-		c.logger.Warnf("Initial channel sync failed: %v", err)
+		c.logger.Warnf("Initial channel sync failed: %v", c.redactErr(err))
 	}
 
 	if c.sessionExpired.Load() {
@@ -461,9 +468,9 @@ func (c *Client) logAccountIdentity() {
 
 	switch {
 	case me.OrganizationName != "":
-		c.logger.Infof("found our organization %s (id: %s)", me.OrganizationName, me.OrganizationID)
+		c.logger.Infof("found our organization %s (id: %s)", c.redactOrg(me.OrganizationName), me.OrganizationID)
 	case me.Email != "":
-		c.logger.Infof("found our account %s (id: %s)", me.Email, me.ID)
+		c.logger.Infof("found our account %s (id: %s)", c.redactContent(me.Email), me.ID)
 	default:
 		c.logger.Infof("found our account (id: %s)", me.ID)
 	}
@@ -625,7 +632,7 @@ func (c *Client) HandleRetry(ctx context.Context, name string, err error, curren
 
 	if resp == nil {
 		c.logger.Warnf("Network error on %s (resp is nil, err: %v), backing off: %s (attempt %d/%d)",
-			name, err, sleepDuration, current+1, maxLimit)
+			name, c.redactErr(err), sleepDuration, current+1, maxLimit)
 
 		return c.sleepWithContext(ctx, sleepDuration)
 	}
@@ -666,7 +673,7 @@ func (c *Client) handleUnauthorizedRetry(ctx context.Context, name string, curre
 
 	refreshErr := c.handleUnauthorized(ctx)
 	if refreshErr != nil {
-		c.logger.Errorf("Session refresh failed on %s: %v", name, refreshErr)
+		c.logger.Errorf("Session refresh failed on %s: %v", name, c.redactErr(refreshErr))
 
 		if errors.Is(refreshErr, ErrAuthExpired) {
 			return false, refreshErr

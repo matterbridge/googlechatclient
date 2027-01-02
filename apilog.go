@@ -43,10 +43,11 @@ type apiLogTransport struct {
 	next                http.RoundTripper
 	logger              *logrus.Entry
 	stats               *apiStatsCounters
+	redactLogs          *atomic.Int32
 	rotateCookiesFailed atomic.Bool
 }
 
-func newAPILogTransport(next http.RoundTripper, logger *logrus.Entry, stats ...*apiStatsCounters) http.RoundTripper {
+func newAPILogTransport(next http.RoundTripper, logger *logrus.Entry, stats ...*apiStatsCounters) *apiLogTransport {
 	if next == nil {
 		next = http.DefaultTransport
 	}
@@ -107,7 +108,7 @@ func (t *apiLogTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 			t.rotateCookiesFailed.Store(true)
 		}
 
-		t.logger.Warnf("%s %s: %s (%s)", req.Method, target, err, duration)
+		t.logger.Warnf("%s %s: %s (%s)", req.Method, target, redactErrValue(redactLevelFromAtomic(t.redactLogs), err), duration)
 
 		return resp, err
 	}

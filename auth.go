@@ -305,11 +305,7 @@ func (c *Client) refreshXSRFToken(ctx context.Context) error {
 
 	if resp.StatusCode >= http.StatusMultipleChoices && resp.StatusCode < http.StatusBadRequest {
 		loc := resp.Header.Get("Location")
-
-		u, parseErr := url.Parse(loc)
-		if parseErr == nil && u.Host != "" {
-			c.logger.Debugf("/mole/world redirected (%d) to %s%s", resp.StatusCode, u.Host, u.Path)
-		}
+		c.logMoleWorldRedirect(resp.StatusCode, loc)
 
 		if strings.Contains(loc, "accounts.google.com") {
 			return ErrAuthExpired
@@ -840,7 +836,7 @@ func (c *Client) runCookieRotation(ctx context.Context) {
 
 				if !c.cookieRotateWarned.Swap(true) {
 					c.logger.Warnf("Background RotateCookies failed: %v%s", c.redactErr(err), c.rotateCookiesFailureHint(err))
-				} else {
+				} else if c.debugEnabled() {
 					c.logger.Debugf("Background RotateCookies failed: %v", c.redactErr(err))
 				}
 

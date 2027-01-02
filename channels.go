@@ -34,7 +34,7 @@ func (c *Client) UpdateChannels(ctx context.Context) error {
 
 	if len(missingIDs) > 0 {
 		_, resolveErr := c.ResolveUsers(ctx, missingIDs)
-		if resolveErr != nil {
+		if resolveErr != nil && c.debugEnabled() {
 			c.logger.Debugf("Failed resolving some DM/space member profiles: %v", c.redactErr(resolveErr))
 		}
 	}
@@ -167,7 +167,7 @@ func (c *Client) syncSpaceMembersIfNeeded(ctx context.Context, convIDs map[strin
 		}
 
 		err := c.syncSpaceMembersOnce(ctx, id)
-		if err != nil {
+		if err != nil && c.debugEnabled() {
 			c.logger.Debugf("Failed listing members for space %s: %v", id, c.redactErr(err))
 		}
 	}

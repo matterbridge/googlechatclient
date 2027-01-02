@@ -1244,7 +1244,9 @@ func (c *Client) processWebChannelChunk(sess *webChannelSession, raw []byte, sta
 
 	err := json.Unmarshal(bytes.TrimSpace(raw), &frames)
 	if err != nil {
-		c.logger.Debugf("Ignoring unparseable WebChannel frame: %v", c.redactErr(err))
+		if c.debugEnabled() {
+			c.logger.Debugf("Ignoring unparseable WebChannel frame: %v", c.redactErr(err))
+		}
 
 		return
 	}

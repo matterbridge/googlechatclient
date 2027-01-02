@@ -12,7 +12,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -470,7 +469,7 @@ func (c *Client) logAccountIdentity() {
 	case me.OrganizationName != "":
 		c.logger.Infof("found our organization %s (id: %s)", c.redactOrg(me.OrganizationName), me.OrganizationID)
 	case me.Email != "":
-		c.logger.Infof("found our account %s (id: %s)", c.redactContent(me.Email), me.ID)
+		c.logger.Infof("found our account %s (id: %s)", c.redactEmail(me.Email), me.ID)
 	default:
 		c.logger.Infof("found our account (id: %s)", me.ID)
 	}
@@ -525,38 +524,6 @@ func (c *Client) IsAborted(ctx context.Context) bool {
 	}
 
 	return ctx != nil && ctx.Err() != nil
-}
-
-func sanitizeRequestError(err error) error {
-	if err == nil {
-		return nil
-	}
-
-	var urlErr *url.Error
-	if errors.As(err, &urlErr) && urlErr.URL != "" {
-		sanitized := *urlErr
-		sanitized.URL = sanitizeURLString(urlErr.URL)
-
-		return &sanitized
-	}
-
-	return err
-}
-
-func sanitizeURLString(raw string) string {
-	u, err := url.Parse(raw)
-	if err != nil {
-		if base, _, ok := strings.Cut(raw, "?"); ok {
-			return base
-		}
-
-		return raw
-	}
-
-	u.RawQuery = ""
-	u.Fragment = ""
-
-	return u.String()
 }
 
 // HandleRatelimit sleeps for the duration requested by an HTTP 429 response,
